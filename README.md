@@ -17,7 +17,7 @@ Sign in to GitHub with access to this repository. Check **Settings > System > Ab
 - **Portable:** Extract the ZIP to a folder and run `Atlas.exe`. No setup is required.
 
 The [latest release](https://github.com/rusty-win-tools/Atlas/releases/latest) includes standalone executables and checksums.
-To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt` (portable files) or `MSI-SHA256SUMS.txt` (installers).
+To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt`.
 
 ## Use Atlas
 
@@ -45,6 +45,25 @@ For comparison Atlas requires distinct volume GUIDs **and** serials. Copies in o
 - Atlas stages the primary data stream in the destination, compares SHA-256 after reading it back, and publishes it with a no-replace move. Existing names stop the request. Resolve conflicts and retry, or remove and queue a new request. Stopping a copy does not remove an existing destination. Interrupted processes can leave a `.atlas-*.part` file. File permissions, timestamps and alternate streams are not cloned.
 - Local mounted Windows volumes only. The scanner skips reparse points, offline placeholders, unreadable entries, unsupported names and Atlas storage. Inaccessible subfolders count as skipped entries; unreadable file contents may have metadata only. A rescan can drop inaccessible entries. Scans are not filesystem snapshots, and Atlas does not continuously rescan content. Scans and copies run serially off the UI thread; previous snapshots remain searchable.
 - The local, unencrypted `%LOCALAPPDATA%\Atlas\atlas.redb` database contains paths, volume metadata, optional hashes and retrieval history. It uses a bounded database cache, transactions and a background paged substring search. No file-content archive, cloud service, telemetry or account is required.
+
+## Worksets and offline guide
+
+Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
+saved worksets and the built-in guide. Press Enter to open the first matching page.
+Choose **Build**, add pages in the order you use them, rearrange the steps and
+save a named workset. Reopen it under **Saved** and choose a step to go there.
+Press **Ctrl+Alt+J** again to pick up at the next step. A step changes the view;
+it never automatically runs a command. Up to 24 worksets are stored locally in
+`worksets.txt` alongside appearance settings.
+
+To reuse inputs, drop them into the app first. **Attach last drop** adds up to
+64 local paths to a draft. Saving records the paths in plain text, not the files
+or unsaved changes. Review the list and use **Open inputs in this view** to send
+it through the normal drop handler. Existing format and item limits still apply.
+Removing a workset never removes source files.
+
+From Hub or a shortcut, `Atlas.exe --handoff "C:\Example\input"` routes local
+paths through the same import flow at startup. Use supported input types only.
 
 ## Build
 
