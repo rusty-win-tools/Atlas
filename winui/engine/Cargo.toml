@@ -1,0 +1,24 @@
+[package]
+name = "rusty-atlas-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The original catalog's unit tests require the classic window worker.
+# Exercise these modules through the engine's own integration tests instead.
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+redb = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming",
+    "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+] }
