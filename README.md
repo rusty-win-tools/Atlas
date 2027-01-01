@@ -53,6 +53,13 @@ For comparison Atlas requires distinct volume GUIDs **and** serials. Copies in o
 - Local mounted Windows volumes only. The scanner skips reparse points, offline placeholders, unreadable entries, unsupported names and Atlas storage. Inaccessible subfolders count as skipped entries; unreadable file contents may have metadata only. A rescan can drop inaccessible entries. Scans are not filesystem snapshots, and Atlas does not continuously rescan content. Scans and copies run serially off the UI thread; previous snapshots remain searchable.
 - The local, unencrypted `%LOCALAPPDATA%\Rusty\Atlas.WinUI\atlas.redb` database contains paths, volume metadata, optional hashes and retrieval history. It uses a bounded database cache, transactions and a background paged substring search. No file-content archive, cloud service, telemetry or account is required.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
