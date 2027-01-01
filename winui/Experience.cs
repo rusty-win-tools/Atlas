@@ -10,19 +10,17 @@ namespace RustyPreview;
 public sealed partial class MainWindow
 {
     private readonly TextBox query = new() { PlaceholderText = "File name or relative path", MaxLength = 512 };
-    private readonly ComboBox library = new() { MinWidth = 150, MaxWidth = 240 };
-    private readonly ComboBox coverage = new() { ItemsSource = new[] { "All copy clues", "No other known", "Size only", "Hash match" }, SelectedIndex = 0 };
-    private readonly ListView results = new(), volumes = new(), jobs = new();
+    private readonly ComboBox library = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox coverage = new() { ItemsSource = new[] { "All copy clues", "No other known", "Size only", "Hash match" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly CatalogPane catalog = new(), snapshots = new(), retrievals = new();
+    private ListView results => catalog.List;
+    private ListView volumes => snapshots.List;
+    private ListView jobs => retrievals.List;
     private readonly TextBlock pageInfo = Caption("");
     private readonly TextBlock waiting = Caption("");
     private readonly Button previous = IconButton("\uE76B", "Previous files"), next = IconButton("\uE76C", "More files");
     private readonly TextBlock summary = Caption("Opening your offline catalog…");
-    private readonly TextBlock fileTitle = Heading("Choose a file");
-    private readonly TextBlock fileDetails = Detail("");
-    private readonly TextBlock volumeDetails = Detail("Choose a volume to review its last snapshot.");
-    private readonly TextBlock jobDetails = Detail("Queue a copy from Catalog. No files are moved.");
-    private readonly TextBlock noFiles = Caption("Loading…"), noVolumes = Caption("Add a local folder to create a snapshot."), noJobs = Caption("No retrievals yet.");
-    private readonly List<(TextBlock Label, ProgressBar Bar, Button Stop)> progressViews = [];
+    private readonly List<(Grid Area, TextBlock Label)> progressViews = [];
     private readonly DispatcherTimer timer = new(), debounce = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly List<object[]?> cursors = [null];
     private bool updatingFilters, loadingState, busy, initialized, resetSearch;
@@ -32,22 +30,47 @@ public sealed partial class MainWindow
 
     private static TextBlock Detail(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
 
-    private static StackPanel Line(params FrameworkElement[] controls)
+    private sealed class CatalogPane
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var control in controls) row.Children.Add(control);
-        return row;
-    }
+        public readonly ListView List = new();
+        private readonly Border inspector = Card(new Grid());
+        private readonly Border empty = new() { VerticalAlignment = VerticalAlignment.Center };
+        private readonly Grid pair;
+        public readonly ScrollViewer View;
 
-    private static Grid Split(FrameworkElement list, FrameworkElement detail)
-    {
-        var grid = new Grid { ColumnSpacing = 12 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.55, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        Grid.SetColumn(detail, 1);
-        grid.Children.Add(list);
-        grid.Children.Add(detail);
-        return grid;
+        public CatalogPane()
+        {
+            const double breakpoint = 684;
+            var table = Card(List);
+            table.Padding = new Thickness(8);
+            pair = RustyUi.Pair(table, inspector, breakpoint, 1.45);
+            View = new ScrollViewer { Content = new Grid { Children = { pair, empty } } };
+            View.SizeChanged += (_, e) =>
+            {
+                double height = e.NewSize.Height;
+                table.Height = inspector.Height = Math.Max(315, e.NewSize.Width < breakpoint ? (height - 12) / 2 : height);
+            };
+            Message("\uE8B7", "Opening the catalog…", "Checking saved snapshots and connections.");
+        }
+
+        public void Message(string glyph, string title, string explanation)
+        {
+            pair.Visibility = Visibility.Collapsed;
+            empty.Child = RustyUi.Empty(glyph, title, explanation);
+            empty.Visibility = Visibility.Visible;
+        }
+
+        public void Inspect(FrameworkElement body, params Button[] buttons)
+        {
+            empty.Visibility = Visibility.Collapsed;
+            pair.Visibility = Visibility.Visible;
+            inspector.Child = Rows(0, new ScrollViewer { Content = body }, RustyUi.Toolbar(buttons));
+        }
+
+        public void ClearSelection()
+        {
+            inspector.Child = WrapCaption("Choose a row to inspect its details.");
+        }
     }
 
     private static Grid Rows(int fill, params FrameworkElement[] controls)
@@ -62,33 +85,43 @@ public sealed partial class MainWindow
         return grid;
     }
 
-    private static Border ListPanel(ListView list, TextBlock empty)
+    private static TextBlock WrapCaption(string text)
     {
-        empty.HorizontalAlignment = HorizontalAlignment.Center;
-        empty.VerticalAlignment = VerticalAlignment.Center;
-        empty.IsHitTestVisible = false;
-        return Card(new Grid { Children = { list, empty } });
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        return note;
     }
 
-    private static Border Details(params FrameworkElement[] controls)
+    private static Grid Fact(string label, string value, bool numeric = false)
     {
-        var body = new StackPanel { Spacing = 12 };
-        foreach (var item in controls) body.Children.Add(item);
-        return Card(new ScrollViewer { Content = body });
+        var reading = RustyUi.Cell(value, numeric: numeric);
+        reading.TextWrapping = TextWrapping.Wrap;
+        reading.TextTrimming = TextTrimming.None;
+        reading.IsTextSelectionEnabled = true;
+        return RustyUi.Cells((WrapCaption(label), 1), (reading, 1.8));
+    }
+
+    private static Grid Identity(string title, string path, string state)
+    {
+        var name = Heading(title);
+        name.TextWrapping = TextWrapping.Wrap;
+        name.IsTextSelectionEnabled = true;
+        return Rows(-1, RustyUi.Badge(state), name, Detail(path));
     }
 
     private Grid ProgressView()
     {
-        var text = Caption("");
-        var bar = new ProgressBar { IsIndeterminate = true };
+        var text = RustyUi.Cell("", muted: true);
+        var bar = new ProgressBar { IsIndeterminate = true, Width = 90 };
         var stop = ActionButton("Stop", async () =>
         {
             await CallAsync(new { op = "stop" });
             Notify("Stopping at the next safe point.");
         });
-        progressViews.Add((text, bar, stop));
-        text.Visibility = bar.Visibility = stop.Visibility = Visibility.Collapsed;
-        return Row(bar, text, stop);
+        var area = Row(bar, text, stop);
+        area.Visibility = Visibility.Collapsed;
+        progressViews.Add((area, text));
+        return area;
     }
 
     private void BuildPages()
@@ -105,7 +138,9 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(results, "Cataloged files");
         AutomationProperties.SetName(volumes, "Cataloged folders and volumes");
         AutomationProperties.SetName(jobs, "Retrieval history");
-        fileTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+        results.Header = TableLine("File", "Copy clue", "Size");
+        volumes.Header = TableLine("Snapshot", "Connection", "Size");
+        jobs.Header = TableLine("File to retrieve", "State", "Size");
         previous.IsEnabled = next.IsEnabled = false;
         previous.Click += async (_, _) => await GuardAsync(() => ChangePage(false));
         next.Click += async (_, _) => await GuardAsync(() => ChangePage(true));
@@ -116,29 +151,30 @@ public sealed partial class MainWindow
             coverage.SelectedIndex = library.SelectedIndex = 0;
             query.Focus(FocusState.Keyboard);
         };
-        var filePane = Details(fileTitle, fileDetails, ActionButton("Retrieve…", Retrieve, true),
-            ActionButton("Reveal in Explorer", Reveal), ActionButton("Copy last known path", CopyPath),
-            Caption("About copy clues"), Detail("Size only is not proof of a copy. A hash match refers to a scan on another volume, not to current availability."));
-        var catalog = Rows(3, Row(new FontIcon { Glyph = "\uE721", FontSize = 18 }, query, Line(clear, library, coverage)),
-            summary, ProgressView(), Split(ListPanel(results, noFiles), filePane), Line(previous, pageInfo, next));
+        var search = Row(new FontIcon { Glyph = "\uE721", FontSize = 17 }, query, clear);
+        var filters = RustyUi.Pair(search, RustyUi.Cells((library, 1.25), (coverage, 1)), 650, 1.15);
+        pageInfo.VerticalAlignment = summary.VerticalAlignment = waiting.VerticalAlignment = VerticalAlignment.Center;
+        var pager = Row(previous, pageInfo, next);
+        var counts = RustyUi.Cells((summary, 1), (pager, 1));
+        counts.ColumnDefinitions[1].Width = GridLength.Auto;
+        var files = Rows(3, filters, counts, ProgressView(), catalog.View);
         DropFolder(Root);
-        AddPage("Catalog", "\uE8B7", catalog, Start, Line(ActionButton("Add folder", PickFolder, true), ActionButton("Refresh", Refresh)));
-        var media = Rows(2, Detail("Last successful snapshots remain searchable when a volume is disconnected. Atlas does not back up files."), ProgressView(),
-            Split(ListPanel(volumes, noVolumes), Details(Heading("Snapshot"), volumeDetails, ActionButton("Show files", ShowLibrary, true),
-                ActionButton("Rescan…", Rescan), ActionButton("Forget…", Forget))));
-        AddPage("Volumes", "\uEDA2", media, Start, Line(ActionButton("Add folder", PickFolder, true), ActionButton("Refresh", Refresh)));
-        var requests = Rows(2, Detail("Confirmed requests resume when both volumes are connected. Existing files are never overwritten."), ProgressView(),
-            Split(ListPanel(jobs, noJobs), Details(Heading("Copy request"), jobDetails,
-                ActionButton("Retry failed copy", Retry), ActionButton("Remove request…", RemoveJob))));
-        AddPage("Retrievals", "\uE896", requests, Start, Line(waiting, ActionButton("Refresh connections", Refresh)));
-        AddPage("Guide", "\uE897", Details(
-            Heading("Build an offline catalog"), Detail("Choose one local folder or drive at a time. Atlas records names, sizes and dates in its separate WinUI profile. Links, offline placeholders, unreadable entries and Atlas storage are skipped. Rescanning replaces a snapshot only after success."),
-            Heading("Compare snapshots, not backups"), Detail("No other known means there is no matching evidence on a different cataloged volume. Size only is inconclusive. For a hash match, enable SHA-256 on both volumes. A match reflects the scan date, not current health. Volumes can share a physical drive."),
-            Heading("Queue a verified copy"), Detail("Choose an existing destination even when the source is disconnected. Keep Atlas open to copy automatically once both volumes reconnect. A drive letter alone never identifies a volume. Atlas verifies the staged copy and never overwrites files. Metadata alone cannot detect edits preserving size and time."),
-            Heading("Shortcuts"), Detail("Ctrl+O   Add folder or drive\nCtrl+F   Search the catalog\nCtrl+R   Retrieve selected file\nF5   Refresh connections\nCtrl+B   Toggle navigation\nDouble-click to retrieve. Right-click for file actions.")));
+        Panel CatalogActions() => RustyUi.Toolbar(ActionButton("Add folder", PickFolder, true), ActionButton("Refresh", Refresh));
+        AddPage("Catalog", "\uE8B7", files, Start, CatalogActions());
+        var media = Rows(2, WrapCaption("The last successful snapshot stays searchable when a volume disconnects. Atlas does not back up files."),
+            ProgressView(), snapshots.View);
+        AddPage("Volumes", "\uEDA2", media, Start, CatalogActions());
+        var requests = Rows(2, WrapCaption("Confirmed requests resume when both volumes are connected. Existing files are never overwritten."),
+            ProgressView(), retrievals.View);
+        AddPage("Retrievals", "\uE896", requests, Start, Row(waiting, new Grid(), ActionButton("Refresh connections", Refresh)));
+        AddPage("Guide", "\uE897", Guide());
         query.TextChanged += (_, _) => ScheduleSearch();
         coverage.SelectionChanged += (_, _) => ScheduleSearch();
-        library.SelectionChanged += (_, _) => ScheduleSearch();
+        library.SelectionChanged += (_, _) =>
+        {
+            ToolTipService.SetToolTip(library, (library.SelectedItem as ComboBoxItem)?.Content);
+            ScheduleSearch();
+        };
         results.SelectionChanged += (_, _) => ShowFile();
         volumes.SelectionChanged += (_, _) => ShowVolume();
         jobs.SelectionChanged += (_, _) => ShowJob();
@@ -157,6 +193,23 @@ public sealed partial class MainWindow
         AddAccelerator(VirtualKey.F, VirtualKeyModifiers.Control, () => { GoTo(0); query.Focus(FocusState.Keyboard); query.SelectAll(); });
         AddAccelerator(VirtualKey.R, VirtualKeyModifiers.Control, async () => { if (hostIndex == 0) await GuardAsync(Retrieve); });
         AddAccelerator(VirtualKey.F5, VirtualKeyModifiers.None, async () => await GuardAsync(Refresh));
+    }
+
+    private static ScrollViewer Guide()
+    {
+        var overview = Card(Rows(-1, Heading("Build an offline catalog"),
+            Detail("Choose one local folder or drive at a time. Atlas records names, sizes and dates in its separate WinUI profile. Links, offline placeholders, unreadable entries and Atlas storage are skipped. Rescanning replaces a snapshot only after success.")));
+        var clues = Card(Rows(-1, Heading("Compare snapshots, not backups"),
+            Fact("No other known", "No matching evidence on another cataloged volume."),
+            Fact("Size only", "Matching sizes do not prove a copy exists."),
+            Fact("Hash match", "Enable SHA-256 on both volumes. A match reflects the scan date, not current health."),
+            WrapCaption("Multiple volumes can share one physical drive.")));
+        var copy = Card(Rows(-1, Heading("Queue a verified copy"),
+            Detail("Choose an existing destination even when the source is disconnected. Keep Atlas open to copy automatically once both volumes reconnect. A drive letter alone never identifies a volume. Atlas verifies the staged copy and never overwrites files. Metadata alone cannot detect edits preserving size and time.")));
+        var keys = Card(Rows(-1, Heading("Shortcuts"), Fact("Ctrl+O", "Add folder or drive"), Fact("Ctrl+F", "Search the catalog"),
+            Fact("Ctrl+R", "Retrieve selected file"), Fact("F5", "Refresh connections"), Fact("Ctrl+B", "Toggle navigation"),
+            WrapCaption("Double-click to retrieve. Right-click for file actions.")));
+        return new ScrollViewer { Content = RustyUi.Pair(Rows(-1, overview, clues), Rows(-1, copy, keys), 680) };
     }
 
     private void DropFolder(Grid grid)
@@ -191,12 +244,31 @@ public sealed partial class MainWindow
     private static JsonElement? Chosen(ListView list) => list.SelectedItem is ListViewItem { Tag: JsonElement data } ? data : null;
     private static JsonElement Require(ListView list, string name) => Chosen(list) ?? throw new InvalidOperationException($"Choose a {name} first.");
     private long? FilterId => (library.SelectedItem as ComboBoxItem)?.Tag as long?;
-    private static ListViewItem Item(JsonElement row, string name, string detail, string badge)
+    private static Grid TableLine(string name, string state, string size, string? path = null, string? note = null, string? secondary = null)
     {
-        var content = new StackPanel { Spacing = 3, Children = { Label(name), Caption(detail), Caption(badge) } };
-        var item = new ListViewItem { Tag = row, Content = content, Padding = new Thickness(6, 9, 6, 9), HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        ToolTipService.SetToolTip(item, detail);
-        AutomationProperties.SetName(item, $"{name} · {detail} · {badge}");
+        bool header = path == null;
+        StackPanel Cell(string value, string? hint, bool numeric = false)
+        {
+            var label = RustyUi.Cell(value, numeric, muted: header);
+            var cell = new StackPanel { Spacing = 3, Children = { label } };
+            if (hint != null) cell.Children.Add(RustyUi.Cell(hint, numeric, muted: true));
+            return cell;
+        }
+        var line = RustyUi.Cells((Cell(name, path), 2.25), (Cell(state, note), 1.35), (Cell(size, secondary, true), 1));
+        line.Padding = new Thickness(8, 7, 12, 7);
+        return line;
+    }
+
+    private static ListViewItem Item(JsonElement row, string name, string path, string state, string note, string? secondary = null)
+    {
+        string size = S(row, "size");
+        var item = new ListViewItem
+        {
+            Tag = row, Content = TableLine(name, state, size, path, note, secondary),
+            Padding = new Thickness(0), Style = StyleFor("ResultItem")
+        };
+        ToolTipService.SetToolTip(item, $"{path}\n{state} · {note} · {size}");
+        AutomationProperties.SetName(item, $"{name} · {path} · {state} · {note} · {size} {secondary}");
         return item;
     }
 
@@ -216,9 +288,9 @@ public sealed partial class MainWindow
             busy = data.GetProperty("busy").GetBoolean();
             foreach (var view in progressViews)
             {
-                view.Label.Visibility = view.Bar.Visibility = view.Stop.Visibility = ShowIf(busy);
+                view.Area.Visibility = ShowIf(busy);
                 view.Label.Text = S(data, "progress");
-                view.Bar.Width = 90;
+                ToolTipService.SetToolTip(view.Label, view.Label.Text);
             }
             if (!data.TryGetProperty("volumes", out var media)) return;
             var queue = data.GetProperty("jobs");
@@ -260,17 +332,22 @@ public sealed partial class MainWindow
         {
             string online = v.GetProperty("connected").GetBoolean() ? "Connected" : "Offline";
             count += v.GetProperty("files").GetInt64();
-            var item = Item(v, $"{online} · {S(v, "title")}", S(v, "path"), $"{S(v, "files")} files · {S(v, "size")} · {S(v, "skipped")} skipped");
+            var item = Item(v, S(v, "title"), S(v, "path"), online, $"{v.GetProperty("skipped").GetInt64():N0} skipped",
+                $"{v.GetProperty("files").GetInt64():N0} files");
             volumes.Items.Add(item);
             if (Id(v) == selected) volumes.SelectedItem = item;
             var choice = new ComboBoxItem { Content = $"{S(v, "path")}  ·  {S(v, "serial")}", Tag = Id(v) };
+            ToolTipService.SetToolTip(choice, choice.Content);
             library.Items.Add(choice);
             if (Id(v) == filter) library.SelectedItem = choice;
         }
         if (volumes.Items.Count > 0 && volumes.SelectedIndex < 0) volumes.SelectedIndex = 0;
         updatingFilters = false;
-        noVolumes.Visibility = ShowIf(volumes.Items.Count == 0);
-        summary.Text = $"{count:N0} files · {data.GetArrayLength()} folders · Local catalog, not a backup";
+        if (volumes.Items.Count == 0)
+            snapshots.Message("\uEDA2", "No snapshots", "Add a local folder or drive to record its files, sizes and modification dates.");
+        int offline = data.EnumerateArray().Count(v => !v.GetProperty("connected").GetBoolean());
+        summary.Text = $"{count:N0} files in {data.GetArrayLength():N0} folders · {offline:N0} offline · Catalog, not a backup";
+        ToolTipService.SetToolTip(summary, summary.Text);
     }
 
     private void RenderJobs(JsonElement data)
@@ -280,12 +357,13 @@ public sealed partial class MainWindow
         jobs.Items.Clear();
         foreach (var job in data.EnumerateArray())
         {
-            var item = Item(job, $"{S(job, "state")} · {S(job, "name")}", S(job, "destination"), $"{S(job, "size")} · {S(job, "details")}");
+            var item = Item(job, S(job, "name"), S(job, "destination"), S(job, "state"), S(job, "details"));
             jobs.Items.Add(item);
             if (Id(job) == selected) jobs.SelectedItem = item;
         }
         if (jobs.Items.Count > 0 && jobs.SelectedIndex < 0) jobs.SelectedIndex = 0;
-        noJobs.Visibility = ShowIf(jobs.Items.Count == 0);
+        if (jobs.Items.Count == 0)
+            retrievals.Message("\uE896", "No retrievals yet", "Select a file in Catalog and choose Retrieve to queue a verified copy. Source files stay in place.");
     }
 
     private void ScheduleSearch(bool reset = true)
@@ -306,10 +384,9 @@ public sealed partial class MainWindow
         var selected = reset ? null : Chosen(results);
         if (reset) { cursors.Clear(); cursors.Add(null); }
         previous.IsEnabled = next.IsEnabled = false;
-        pageInfo.Text = "Searching…";
+        pageInfo.Text = "";
         results.Items.Clear();
-        noFiles.Text = "Searching the local catalog…";
-        noFiles.Visibility = Visibility.Visible;
+        catalog.Message("\uE721", "Searching the catalog…", "Checking saved snapshots, including offline folders.");
         JsonElement data;
         try
         {
@@ -328,14 +405,13 @@ public sealed partial class MainWindow
         catch
         {
             if (requestId != searchId || hostClosing) return;
-            pageInfo.Text = "Search stopped";
-            noFiles.Text = "Edit your search to try again.";
+            catalog.Message("\uE721", "Search stopped", "Edit the search or clear the filters to try again.");
             throw;
         }
         foreach (var row in data.GetProperty("rows").EnumerateArray())
         {
             bool online = row.GetProperty("connected").GetBoolean();
-            var item = Item(row, S(row, "name"), S(row, "path"), $"{S(row, "size")}  ·  {S(row, "coverage")}  ·  {S(row, "serial")} {(online ? "online" : "offline")}");
+            var item = Item(row, S(row, "name"), S(row, "path"), S(row, "coverage"), online ? "Connected" : "Offline", S(row, "serial"));
             item.DoubleTapped += async (_, _) => { results.SelectedItem = item; await GuardAsync(Retrieve); };
             var menu = new MenuFlyout();
             menu.Opening += (_, _) => results.SelectedItem = item;
@@ -352,11 +428,18 @@ public sealed partial class MainWindow
         }
         if (results.Items.Count != 0 && results.SelectedIndex < 0) results.SelectedIndex = 0;
         if (results.SelectedItem != null) results.ScrollIntoView(results.SelectedItem);
-        noFiles.Text = volumes.Items.Count == 0 ? "Add or drop a folder to catalog it." : "No matching files.";
-        noFiles.Visibility = ShowIf(results.Items.Count == 0);
-        pageInfo.Text = $"Page {cursors.Count}  ·  {results.Items.Count} files";
+        if (results.Items.Count == 0)
+        {
+            if (volumes.Items.Count == 0)
+                catalog.Message("\uE8B7", "Start a local catalog", "Add a folder (Ctrl+O) or drop one here. Review it before scanning. Saved names and paths remain searchable offline.");
+            else if (query.Text.Length == 0 && coverage.SelectedIndex == 0 && FilterId == null)
+                catalog.Message("\uEDA2", "No files in these snapshots", "Check skipped entries in Volumes or rescan a connected folder.");
+            else catalog.Message("\uE721", "No matching files", "Try a shorter name or clear the folder and copy clue filters.");
+        }
+        pageInfo.Text = results.Items.Count == 0 ? "" : $"Page {cursors.Count:N0}  ·  {results.Items.Count:N0} shown";
         previous.IsEnabled = cursors.Count > 1;
         next.IsEnabled = data.GetProperty("more").GetBoolean();
+        previous.Visibility = next.Visibility = ShowIf(previous.IsEnabled || next.IsEnabled);
     }
 
     private async Task ChangePage(bool forward)
@@ -372,27 +455,54 @@ public sealed partial class MainWindow
 
     private void ShowFile()
     {
-        if (Chosen(results) is not { } file) { fileTitle.Text = "Choose a file"; fileDetails.Text = ""; return; }
-        fileTitle.Text = S(file, "name");
+        if (Chosen(results) is not { } file) { catalog.ClearSelection(); return; }
+        bool connected = file.GetProperty("connected").GetBoolean();
+        string clue = S(file, "coverage");
+        string explanation = clue switch
+        {
+            "Hash match" => "The fingerprints matched on another volume at scan time. This does not confirm current availability.",
+            "Size only" => "Another volume has a file of this size. That alone is not proof of a copy.",
+            _ => "No evidence of a matching file was recorded on another cataloged volume."
+        };
         string hash = file.GetProperty("hash").GetString() ?? "Not recorded";
-        string state = file.GetProperty("connected").GetBoolean() ? "Connected" : $"Offline · Last seen {S(file, "seen")}";
-        fileDetails.Text = $"{S(file, "volume")}\n{state}\n{S(file, "path")}\n\n{S(file, "size")} · {S(file, "modified")}\n{S(file, "coverage")}\n\nSHA-256\n{hash}";
+        var details = Rows(-1, Identity(S(file, "name"), S(file, "path"), connected ? "Connected" : "Offline"),
+            Fact("Volume", S(file, "volume")), Fact("Last seen", S(file, "seen")),
+            Fact("Modified", S(file, "modified")), Fact("Size", S(file, "size"), true),
+            RustyUi.Inset(Rows(-1, Heading(clue), WrapCaption(explanation))), Caption("SHA-256"), Detail(hash));
+        var reveal = ActionButton("Reveal in Explorer", Reveal);
+        reveal.IsEnabled = connected;
+        catalog.Inspect(details, ActionButton("Retrieve…", Retrieve, true), reveal, ActionButton("Copy last known path", CopyPath));
     }
 
     private void ShowVolume()
     {
-        if (Chosen(volumes) is not { } v) { volumeDetails.Text = "Choose a volume."; return; }
-        string mode = v.GetProperty("verify").GetBoolean()
-            ? $"{S(v, "hashed")} fingerprints · {v.GetProperty("files").GetInt64() - v.GetProperty("hashed").GetInt64()} unreadable"
-            : "Metadata only";
-        volumeDetails.Text = $"{S(v, "title")}\n{S(v, "path")}\n\nScanned {S(v, "scanned")}\nLast seen {S(v, "seen")}\n{S(v, "files")} files · {S(v, "size")}\n{mode} · {S(v, "skipped")} skipped\n\n{S(v, "guid")}";
+        if (Chosen(volumes) is not { } v) { snapshots.ClearSelection(); return; }
+        bool connected = v.GetProperty("connected").GetBoolean();
+        long files = v.GetProperty("files").GetInt64();
+        long hashed = v.GetProperty("hashed").GetInt64();
+        FrameworkElement mode = v.GetProperty("verify").GetBoolean()
+            ? Rows(-1, Fact("Fingerprints", $"{hashed:N0}", true), Fact("Unreadable", $"{files - hashed:N0}", true))
+            : Fact("Scan mode", "Metadata only");
+        var details = Rows(-1, Identity(S(v, "title"), S(v, "path"), connected ? "Connected" : "Offline"),
+            Fact("Scanned", S(v, "scanned")), Fact("Last seen", S(v, "seen")),
+            RustyUi.Inset(Rows(-1, Fact("Files", $"{files:N0}", true), Fact("Size", S(v, "size"), true),
+                Fact("Skipped", $"{v.GetProperty("skipped").GetInt64():N0}", true), mode)),
+            Caption("Volume ID"), Detail(S(v, "guid")));
+        var rescan = ActionButton("Rescan…", Rescan);
+        rescan.IsEnabled = connected;
+        snapshots.Inspect(details, ActionButton("Show files", ShowLibrary, true), rescan, ActionButton("Forget…", Forget));
     }
 
     private void ShowJob()
     {
-        jobDetails.Text = Chosen(jobs) is { } j
-            ? $"{S(j, "state")} · {S(j, "size")}\n{S(j, "details")}\n\nFrom · {S(j, "fromVolume")}\n{S(j, "source")}\n\nTo · {S(j, "toVolume")}\n{S(j, "destination")}"
-            : "Select a request.";
+        if (Chosen(jobs) is not { } job) { retrievals.ClearSelection(); return; }
+        string state = S(job, "state");
+        var details = Rows(-1, Identity(S(job, "name"), S(job, "details"), state), Fact("Size", S(job, "size"), true),
+            RustyUi.Inset(Rows(-1, Caption($"From · {S(job, "fromVolume")}"), Detail(S(job, "source")))),
+            RustyUi.Inset(Rows(-1, Caption($"To · {S(job, "toVolume")}"), Detail(S(job, "destination")))));
+        var retry = ActionButton("Retry failed copy", Retry);
+        retry.Visibility = ShowIf(state == "Failed");
+        retrievals.Inspect(details, retry, ActionButton("Remove request…", RemoveJob));
     }
 
     private async Task ShowLibrary()
@@ -422,12 +532,12 @@ public sealed partial class MainWindow
         });
         var dialog = new ContentDialog
         {
-            XamlRoot = Root.XamlRoot, Title = title, PrimaryButtonText = "Review", CloseButtonText = "Cancel",
-            IsPrimaryButtonEnabled = false, Content = new StackPanel { Spacing = 10, Children =
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = title, PrimaryButtonText = "Review", CloseButtonText = "Cancel",
+            IsPrimaryButtonEnabled = false, Content = new ScrollViewer
             {
-                Detail("Enter a full local folder path or a drive root, or browse for a folder."),
-                Row(new Grid(), address, browse), validation
-            } }
+                Content = Rows(-1, Detail("Enter a full local folder path or a drive root, or browse for a folder."),
+                    Row(new FontIcon { Glyph = "\uE8B7", FontSize = 16 }, address, browse), validation)
+            }
         };
         address.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(address.Text);
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -468,13 +578,13 @@ public sealed partial class MainWindow
         var fingerprint = new CheckBox { Content = "Read contents for SHA-256 fingerprints", IsChecked = review.GetProperty("verify").GetBoolean() };
         var body = new StackPanel { Spacing = 10, Children =
         {
-            Detail($"{S(review, "title")}\n{path}"), Detail("Records local names, file sizes and modification times. Links and offline placeholders are skipped."),
+            RustyUi.Inset(Rows(-1, WrapCaption(S(review, "title")), Detail(path))), Detail("Records local names, file sizes and modification times. Links and offline placeholders are skipped."),
             fingerprint, Detail(id.HasValue ? "The old snapshot is replaced only on success. Inaccessible files may disappear from the index." : "Fingerprints take longer and help verify copies.")
         } };
         var prompt = new ContentDialog
         {
-            XamlRoot = Root.XamlRoot, Title = id.HasValue ? "Replace snapshot?" : "Catalog this folder?",
-            Content = body, PrimaryButtonText = id.HasValue ? "Rescan" : "Scan", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = id.HasValue ? "Replace snapshot?" : "Catalog this folder?",
+            Content = new ScrollViewer { Content = body }, PrimaryButtonText = id.HasValue ? "Rescan" : "Scan", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
         };
         hostDialog = true;
         try { if (await prompt.ShowAsync() != ContentDialogResult.Primary) return; }
